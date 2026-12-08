@@ -11,6 +11,20 @@ jQuery(function ($) {
 
   var connection_check
 
+  // Surfer may not send these details, so empty parts are hidden (the PHP template does the same).
+  function show_connection_details(details) {
+    var organization_name =
+      details && details.organization_name ? details.organization_name : ''
+    var via_email = details && details.via_email ? details.via_email : ''
+
+    $('#surfer-organization-name').text(organization_name)
+    $('#surfer-via-email').text(via_email)
+    $('#surfer-via-label').toggle('' !== organization_name && '' !== via_email)
+    $('.surfer-connection-box__connection-details').toggle(
+      '' !== organization_name || '' !== via_email
+    )
+  }
+
   function check_connection_success() {
     var data = {
       action: 'check_connection_status',
@@ -30,10 +44,7 @@ jQuery(function ($) {
           $('.surfer-connected').show()
           $('.surfer-not-connected').hide()
 
-          $('#surfer-organization-name').text(
-            response.details.organization_name
-          )
-          $('#surfer-via-email').text(response.details.via_email)
+          show_connection_details(response.details)
 
           clearInterval(connection_check)
         }

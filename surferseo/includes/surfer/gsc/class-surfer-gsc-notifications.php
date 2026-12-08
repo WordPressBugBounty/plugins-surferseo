@@ -87,14 +87,16 @@ class Surfer_GSC_Notifications {
 
 		$connected = Surfer()->get_surfer()->is_surfer_connected();
 
-		if ( ! $connected || Surfer()->get_surfer()->get_gsc()->check_if_gsc_connected() ) {
+		// The report is built from GSC data, so there is nothing to announce without GSC.
+		if ( ! $connected || ! Surfer()->get_surfer()->get_gsc()->check_if_gsc_connected() ) {
 			return;
 		}
 
-		$report_is_ready = get_transient( 'surfer_gsc_weekly_report_ready' );
+		// Without an object cache the transient comes back from the database as '1', not true.
+		$report_is_ready = (bool) get_transient( 'surfer_gsc_weekly_report_ready' );
 
 		?>
-		<?php if ( true === $report_is_ready ) : ?>
+		<?php if ( $report_is_ready ) : ?>
 		<div class="notice surfer-notice surfer-layout is-dismissible">
 			<h3><?php esc_html_e( 'New site performance data is ready!', 'surferseo' ); ?></h3>
 			<p><?php esc_html_e( 'We\'ve gathered new performance data from your Google Search Console and you can now check your posts\' performance. Want to get this info delivered directly to your inbox? Go to the configuration page and select “Send me a weekly report on my site\'s performance."', 'surferseo' ); ?></p>
@@ -107,7 +109,7 @@ class Surfer_GSC_Notifications {
 					<?php esc_html_e( 'I want to check my site\'s performance', 'surferseo' ); ?>
 				</a>
 				<?php if ( ! $this->performance_report_email_notification_enabled() ) : ?>
-				<a href="<?php echo esc_url( admin_url( 'index.php?page=surfer&surfer_enable_email_notification=1' ) ); ?>" class="surfer-button surfer-button--secondary surfer-button--small surfer-button--icon-left surfer-analytics" data-event-name="banner_gsc_emails" data-event-data="show_results">
+				<a href="<?php echo esc_url( $this->get_enable_email_performance_report_url() ); ?>" class="surfer-button surfer-button--secondary surfer-button--small surfer-button--icon-left surfer-analytics" data-event-name="banner_gsc_emails" data-event-data="show_results">
 					<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-6 h-6">
 						<path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
 					</svg>
@@ -124,7 +126,7 @@ class Surfer_GSC_Notifications {
 	}
 
 	/**
-	 * Enable tracking from GET param and redirect to Surfer config.
+	 * Enable weekly report e-mails from GET param and redirect to Surfer config.
 	 *
 	 * @return void
 	 */
@@ -138,7 +140,8 @@ class Surfer_GSC_Notifications {
 			return;
 		}
 
-		Surfer()->get_surfer_settings()->save_option( 'content-importer', 'surfer_position_monitor_summary', true );
+		// Same value the settings form stores, so the switch shows as on.
+		Surfer()->get_surfer_settings()->save_option( 'content-importer', 'surfer_position_monitor_summary', '1' );
 		wp_safe_redirect( admin_url( 'admin.php?page=surfer#header_position_monitor' ) );
 		exit;
 	}

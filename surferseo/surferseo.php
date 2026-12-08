@@ -3,7 +3,7 @@
  * Plugin Name: Surfer – WordPress Plugin
  * Plugin URI: https://wordpress.org/plugins/surferseo/
  * Description: Create content that ranks with Surfer in WordPress
- * Version: 1.8.1.759
+ * Version: 1.8.2.776
  * Author: Surfer
  * Author URI: https://surferseo.com
  * License: GPLv2 or later
@@ -21,7 +21,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'SURFER_VERSION' ) ) {
-	define( 'SURFER_VERSION', '1.8.1.759' );
+	define( 'SURFER_VERSION', '1.8.2.776' );
 }
 
 if ( ! defined( 'SURFER_PLUGIN_FILE' ) ) {
@@ -55,7 +55,15 @@ register_uninstall_hook( __FILE__, 'surferseo_uninstall_hook' );
 function surferseo_uninstall_hook() {
 	wp_cache_flush();
 
-	// Delete all SurferSEO options (keep only connection details).
+	// Let Surfer revoke the key on its side, then remove it here, like disconnecting does.
+	if ( false !== get_option( 'wpsurfer_api_access_key', false ) ) {
+		Surfer()->get_surfer()->make_surfer_request( '/disconnect', array() );
+	}
+	delete_option( 'wpsurfer_api_access_key' );
+	delete_option( 'surfer_connection_details' );
+	// Older versions also kept a copy of the key in the module settings.
+	Surfer()->get_surfer_settings()->delete_option( 'content-importer', 'wpsurfer_api_access_key' );
+
 	delete_option( 'surfer_notification_dismissals' );
 
 	delete_transient( 'surfer_tracking_first_enabled' );

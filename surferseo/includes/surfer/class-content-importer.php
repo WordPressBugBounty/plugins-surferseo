@@ -55,6 +55,13 @@ class Content_Importer {
 	 */
 	public function save_data_into_database( $content, $args = array() ) {
 
+		$provided_post_id = isset( $args['post_id'] ) ? absint( $args['post_id'] ) : 0;
+
+		// Checked before the content is parsed, so nothing (e.g. images) is saved for a refused update.
+		if ( $provided_post_id > 0 && ! $this->post_is_connected_with_draft( $provided_post_id, $args['draft_id'] ?? 0 ) ) {
+			return new \WP_Error( 403, 'The post is not connected with this Surfer draft.' );
+		}
+
 		$this->increase_limits_for_import();
 
 		// Images left for the background download by the previous import must not be
@@ -75,15 +82,15 @@ class Content_Importer {
 				'post_content' => $content,
 			);
 
-			if ( isset( $args['post_id'] ) && $args['post_id'] > 0 ) {
-				$provided_post_id = $args['post_id'];
-				$data['ID']       = $provided_post_id;
-				$post             = (array) get_post( $provided_post_id );
+			if ( $provided_post_id > 0 ) {
+				$data['ID'] = $provided_post_id;
+				$post       = (array) get_post( $provided_post_id );
 			}
 
+			// Post type first - the author is checked against it.
+			$this->resolve_post_type( $args, $data );
 			$this->resolve_post_author( $args, $data );
 			$this->resolve_post_status( $args, $data );
-			$this->resolve_post_type( $args, $data );
 			$this->resolve_post_permalink( $args, $data );
 			$this->resolve_post_category( $args, $data );
 			$this->resolve_post_tags( $args, $data );
@@ -139,7 +146,10 @@ class Content_Importer {
 	}
 
 	/**
-	 * Save imported custom fields into ACF (fallback to post meta).
+	 * Save imported custom fields into ACF.
+	 *
+	 * Only ACF fields of the post type are saved - any other key (plain post meta, meta of other
+	 * plugins like `_elementor_data`) is skipped, and so is an ACF field whose meta key is protected.
 	 *
 	 * @param int    $post_id - post ID.
 	 * @param array  $custom_fields - fields in format field key => value.
@@ -147,24 +157,23 @@ class Content_Importer {
 	 * @return void
 	 */
 	private function save_custom_fields( $post_id, $custom_fields, $post_type = '' ) {
-		if ( empty( $custom_fields ) ) {
+		if ( empty( $custom_fields ) || ! function_exists( 'update_field' ) ) {
 			return;
 		}
 
 		$acf_fields_by_key = $this->get_acf_fields_by_post_type( $post_type );
 
 		foreach ( $custom_fields as $identifier => $value ) {
-			if ( ! is_string( $identifier ) || '' === $identifier ) {
+			if ( ! is_string( $identifier ) || ! isset( $acf_fields_by_key[ $identifier ] ) ) {
 				continue;
 			}
 
-			$normalized_value = $this->unslash_custom_field_value( $value );
-
-			if ( isset( $acf_fields_by_key[ $identifier ] ) && function_exists( 'update_field' ) ) {
-				update_field( $identifier, $normalized_value, $post_id );
-			} else {
-				update_post_meta( $post_id, $identifier, $normalized_value );
+			// ACF saves the value under the field name, which is the meta key.
+			if ( is_protected_meta( $acf_fields_by_key[ $identifier ]['name'], 'post' ) ) {
+				continue;
 			}
+
+			update_field( $identifier, $this->unslash_custom_field_value( $value ), $post_id );
 		}
 	}
 
@@ -322,22 +331,71 @@ class Content_Importer {
 	 */
 	private function resolve_post_author( $args, &$data ) {
 
+		$author_id = 0;
+
 		if ( isset( $args['post_author'] ) && '' !== $args['post_author'] ) {
 
 			$value = $args['post_author'];
 
 			if ( is_numeric( $value ) && $value > 0 ) {
-				$data['post_author'] = $value;
+				$author_id = (int) $value;
 			} else {
-				$data['post_author'] = $this->get_user_id_by_login( $value );
-			}
-		} else {
-			$default = Surfer()->get_surfer_settings()->get_option( 'content-importer', 'default_post_author', false );
-
-			if ( false !== $default ) {
-				$data['post_author'] = $default;
+				$author_id = (int) $this->get_user_id_by_login( $value );
 			}
 		}
+
+		// An author that does not exist or cannot write posts of this type is replaced with the default one.
+		if ( $author_id > 0 && $this->user_can_author_post_type( $author_id, $data['post_type'] ?? 'post' ) ) {
+			$data['post_author'] = $author_id;
+			return;
+		}
+
+		$default = Surfer()->get_surfer_settings()->get_option( 'content-importer', 'default_post_author', false );
+
+		if ( false !== $default ) {
+			$data['post_author'] = $default;
+		}
+	}
+
+	/**
+	 * Checks if the user exists and can write posts of the post type.
+	 *
+	 * @param int    $user_id - ID of the user.
+	 * @param string $post_type - post type.
+	 * @return bool
+	 */
+	private function user_can_author_post_type( $user_id, $post_type ) {
+
+		$post_type_object = get_post_type_object( $post_type );
+
+		if ( null === $post_type_object || false === get_userdata( $user_id ) ) {
+			return false;
+		}
+
+		return user_can( $user_id, $post_type_object->cap->edit_posts );
+	}
+
+	/**
+	 * Checks if the post is connected with the Surfer draft.
+	 *
+	 * Surfer can update only a post that is connected with the draft it sends - never
+	 * any other post of the site.
+	 *
+	 * @param int        $post_id - ID of the post.
+	 * @param int|string $draft_id - ID of the Surfer draft from the request.
+	 * @return bool
+	 */
+	private function post_is_connected_with_draft( $post_id, $draft_id ) {
+
+		$post = get_post( $post_id );
+
+		if ( ! $post instanceof \WP_Post || ! in_array( $post->post_type, surfer_return_supported_post_types(), true ) ) {
+			return false;
+		}
+
+		$connected_draft_id = intval( get_post_meta( $post_id, 'surfer_draft_id', true ) );
+
+		return $connected_draft_id > 0 && intval( $draft_id ) === $connected_draft_id;
 	}
 
 	/**

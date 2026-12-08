@@ -133,6 +133,8 @@ class Surfer {
 
 		add_action( 'wp_ajax_surfer_guidelines_script', array( $this, 'redirect_to_guidelines_script' ) );
 
+		add_filter( 'user_has_cap', 'surfer_grant_content_sync_capability', 10, 2 );
+
 		add_action( 'surfer_gather_available_locations', array( $this, 'surfer_gather_available_locations' ) );
 
 		$this->run_cron_tasks();
@@ -215,17 +217,51 @@ class Surfer {
 	 * that redirects to Surfer. A script tag without `crossorigin` follows the cross-origin
 	 * redirect as a regular, non-CORS request.
 	 *
+	 * Browsers cache the redirect (see `redirect_to_guidelines_script()`), so the endpoint URL
+	 * carries a hash of the script host: after the Surfer URL (or the filtered host) changes,
+	 * the editor requests a new URL instead of following a cached redirect to the previous host.
+	 *
 	 * Can be dropped once https://core.trac.wordpress.org/ticket/65930 ships.
 	 *
 	 * @return string
 	 */
 	public function get_guidelines_script_url() {
 
+		$script_host_url = $this->get_guidelines_script_host_url();
+
 		if ( ! function_exists( 'wp_add_crossorigin_attributes' ) ) {
-			return $this->get_surfer_url() . self::GUIDELINES_SCRIPT_PATH;
+			return $script_host_url . self::GUIDELINES_SCRIPT_PATH;
 		}
 
-		return add_query_arg( 'action', 'surfer_guidelines_script', admin_url( 'admin-ajax.php' ) );
+		return add_query_arg(
+			array(
+				'action' => 'surfer_guidelines_script',
+				'surfer' => substr( md5( $script_host_url ), 0, 8 ),
+			),
+			admin_url( 'admin-ajax.php' )
+		);
+	}
+
+	/**
+	 * Returns URL of the host that serves the writing guidelines script, without the script path.
+	 *
+	 * Used by the script tag and by the redirect endpoint alike, so the filter works on every
+	 * WordPress version.
+	 *
+	 * @return string
+	 */
+	private function get_guidelines_script_host_url() {
+
+		/**
+		 * Filters URL of the host that serves the writing guidelines script, e.g. to load it
+		 * from a local build while testing.
+		 *
+		 * Like `surfer_api_url`, the returned value is not checked against trusted hosts:
+		 * this filter is a code-level override, trusted like any other code.
+		 *
+		 * @param string $surfer_url - URL of Surfer (already checked against trusted hosts), without the script path.
+		 */
+		return (string) apply_filters( 'surfer_guidelines_script_url', $this->get_surfer_url() );
 	}
 
 	/**
@@ -235,13 +271,18 @@ class Surfer {
 	 */
 	public function redirect_to_guidelines_script() {
 
+		if ( ! $this->should_load_guidelines_script() ) {
+			wp_die( '', '', array( 'response' => 404 ) );
+		}
+
 		// admin-ajax.php sends no-cache headers, but this redirect is safe to cache: the target
-		// is a fixed alias whose content Surfer updates within 1.x, so the redirect itself never changes.
+		// is a fixed alias whose content Surfer updates within 1.x, and when the host changes,
+		// the endpoint URL changes with it (see `get_guidelines_script_url()`).
 		header_remove( 'Expires' );
 		header( 'Cache-Control: public, max-age=' . DAY_IN_SECONDS );
 
 		// phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- Redirect to Surfer's static host is the whole point of this endpoint.
-		wp_redirect( $this->get_surfer_url() . self::GUIDELINES_SCRIPT_PATH, 302 );
+		wp_redirect( $this->get_guidelines_script_host_url() . self::GUIDELINES_SCRIPT_PATH, 302 );
 		exit;
 	}
 
@@ -1549,11 +1590,7 @@ class Surfer {
 
 		$args = array(
 			'method'  => $method,
-			'headers' => array(
-				'Content-Type' => 'application/json',
-				'api-key'      => $token,
-				'workspace-id' => $workspace_id,
-			),
+			'headers' => $this->get_surfer_api_headers( $workspace_id ),
 			'body'    => wp_json_encode( $params ),
 		);
 
@@ -1566,6 +1603,12 @@ class Surfer {
 
 		if ( 200 !== $code && 201 !== $code ) {
 			$response = $this->handle_surfer_errors( $code, $result );
+
+			// With a few workspaces, no playground and none selected, Surfer API answers 422.
+			if ( 422 === $code && SURFER_NO_WORKSPACE_ID === $args['headers']['workspace-id'] ) {
+				$response['workspace_required'] = true;
+				$response['message']            = __( 'Select a workspace in Surfer to continue.', 'surferseo' );
+			}
 		} else {
 			$response = json_decode( wp_remote_retrieve_body( $result ), true );
 		}
@@ -1573,6 +1616,25 @@ class Surfer {
 		return array(
 			'code'     => $code,
 			'response' => $response,
+		);
+	}
+
+	/**
+	 * Returns headers for requests to Surfer API.
+	 *
+	 * `workspace-id` is always sent. cURL drops headers with an empty value,
+	 * so a missing workspace is sent as `SURFER_NO_WORKSPACE_ID`.
+	 *
+	 * @param mixed $workspace_id - workspace ID, empty when there is none.
+	 * @return array
+	 */
+	public function get_surfer_api_headers( $workspace_id = null ) {
+		$workspace_id = is_scalar( $workspace_id ) ? sanitize_text_field( (string) $workspace_id ) : '';
+
+		return array(
+			'Content-Type' => 'application/json',
+			'api-key'      => get_option( 'wpsurfer_api_access_key', false ),
+			'workspace-id' => '' !== $workspace_id ? $workspace_id : SURFER_NO_WORKSPACE_ID,
 		);
 	}
 
@@ -1623,15 +1685,40 @@ class Surfer {
 	}
 
 	/**
-	 * Enqueue sidebar script.
+	 * Checks if the writing guidelines script from Surfer should be loaded in post editors.
+	 *
+	 * The script is served by Surfer, not shipped with the plugin, and runs with the privileges
+	 * of the logged in user. So it is loaded only when the site is connected with Surfer, and
+	 * can be turned off in settings (`disable_writing_guidelines`) or with a filter.
+	 *
+	 * @return bool
 	 */
-	public function enqueue_surfer_react_apps() {
+	public function should_load_guidelines_script() {
+
+		$disabled = '1' === (string) Surfer()->get_surfer_settings()->get_option( 'content-importer', 'disable_writing_guidelines', false );
+
+		/**
+		 * Filters if the writing guidelines script from Surfer is loaded in post editors.
+		 *
+		 * Without the script Writing Guidelines are not shown - a connected post links to Surfer instead.
+		 *
+		 * @param bool $load - true when the site is connected and the script is not disabled in settings.
+		 */
+		return (bool) apply_filters( 'surfer_load_guidelines_script', $this->is_surfer_connected() && ! $disabled );
+	}
+
+	/**
+	 * Enqueue sidebar script.
+	 *
+	 * Post editors get the writing guidelines script and a nonce that opens editor actions only.
+	 * Other pages (Performance Report) get no script from Surfer and the administrator nonce.
+	 *
+	 * @param bool $in_post_editor - true when the app is loaded in a post editor.
+	 */
+	public function enqueue_surfer_react_apps( $in_post_editor = true ) {
 
 		$base_url   = Surfer()->get_baseurl();
 		$surfer_url = Surfer()->get_surfer()->get_surfer_url();
-
-		wp_register_script( 'surfer-guidelines-debug', $base_url . '/assets/js/surfer-guidelines-debug.js', array(), SURFER_VERSION, false );
-		wp_register_script( 'surfer-guidelines', $this->get_guidelines_script_url(), array( 'surfer-guidelines-debug' ), SURFER_VERSION, false );
 
 		$react_deps = array(
 			'wp-plugins',
@@ -1641,8 +1728,23 @@ class Surfer {
 			'wp-data',
 			'wp-dom-ready',
 			'wp-tinymce',
-			'surfer-guidelines',
 		);
+
+		if ( $in_post_editor && $this->should_load_guidelines_script() ) {
+			wp_register_script( 'surfer-guidelines-debug', $base_url . '/assets/js/surfer-guidelines-debug.js', array(), SURFER_VERSION, false );
+			wp_register_script( 'surfer-guidelines', $this->get_guidelines_script_url(), array( 'surfer-guidelines-debug' ), SURFER_VERSION, false );
+
+			wp_localize_script(
+				'surfer-guidelines-debug',
+				'wpsurfer_guidelines_debug',
+				array(
+					'surfer_url' => $surfer_url,
+				)
+			);
+
+			$react_deps[] = 'surfer-guidelines';
+		}
+
 		// Ensure the JSX runtime is present when the bundle uses the automatic JSX transform.
 		// These handles exist in newer WordPress versions; add them only if registered.
 		if ( wp_script_is( 'react-jsx-runtime', 'registered' ) ) {
@@ -1666,14 +1768,6 @@ class Surfer {
 		$connection_details = get_option( 'surfer_connection_details', false );
 
 		wp_localize_script(
-			'surfer-guidelines-debug',
-			'wpsurfer_guidelines_debug',
-			array(
-				'surfer_url' => $surfer_url,
-			),
-		);
-
-		wp_localize_script(
 			'surfer-general',
 			'wpsurfer',
 			array(
@@ -1688,6 +1782,7 @@ class Surfer {
 				'organization_name'      => ( isset( $connection_details ) && isset( $connection_details['organization_name'] ) ) ? $connection_details['organization_name'] : '',
 				// Notifications.
 				'emails_enabled'         => Surfer()->get_surfer()->get_gsc()->performance_report_email_notification_enabled(),
+				'enable_emails_url'      => Surfer()->get_surfer()->get_gsc()->get_enable_email_performance_report_url(),
 				// Surfer post details.
 				'default_draft_id'       => get_post_meta( get_the_ID(), 'surfer_draft_id', true ),
 				'default_permalink_hash' => get_post_meta( get_the_ID(), 'surfer_permalink_hash', true ),
@@ -1695,7 +1790,8 @@ class Surfer {
 				'default_post_keywords'  => get_post_meta( get_the_ID(), 'surfer_keywords', true ),
 				'default_post_location'  => get_post_meta( get_the_ID(), 'surfer_location', true ),
 				// Security.
-				'surfer_ajax_nonce'      => wp_create_nonce( 'surfer-ajax-nonce' ),
+				'surfer_ajax_nonce'      => wp_create_nonce( $in_post_editor ? SURFER_EDITOR_NONCE_ACTION : 'surfer-ajax-nonce' ),
+				'can_use_content_sync'   => surfer_current_user_can_use_content_sync(),
 				// Integrations.
 				'disable_elementor'      => Surfer()->get_surfer_settings()->get_option( 'content-importer', 'disable_elementor', false ),
 			)

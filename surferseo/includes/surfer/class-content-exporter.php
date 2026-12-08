@@ -82,7 +82,7 @@ class Content_Exporter {
 			return 0;
 		}
 
-		if ( ! surfer_validate_custom_request( $nonce, 'surfer-ajax-nonce', 'edit_post', $post->ID ) ) {
+		if ( ! surfer_validate_custom_request( $nonce, surfer_editor_nonce_actions(), 'edit_post', $post->ID ) ) {
 			return 0;
 		}
 
@@ -141,18 +141,21 @@ class Content_Exporter {
 
 	/**
 	 * Makes export content to Surfer.
+	 *
+	 * Creating a Content Editor uses credits of the Surfer organization, so besides `edit_post`
+	 * it needs `SURFER_CONTENT_SYNC_CAPABILITY`.
 	 */
 	public function create_content_editor() {
 		$data = surfer_get_json_request_body();
 
-		if ( 0 === $this->get_authorized_post_id( $data ) ) {
+		if ( 0 === $this->get_authorized_post_id( $data ) || ! surfer_current_user_can_use_content_sync() ) {
 			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
 			wp_die();
 		}
 
 		$keywords         = isset( $data->keywords ) ? sanitize_text_field( wp_unslash( $data->keywords ) ) : false;
 		$location         = isset( $data->location ) ? sanitize_text_field( wp_unslash( $data->location ) ) : 'United States';
-		$content          = isset( $data->content ) ? wp_kses_post( $data->content ) : false;
+		$content          = isset( $data->content ) ? wp_kses_post( $this->replace_caption_shortcodes( $data->content ) ) : false;
 		$post_id          = isset( $data->post_id ) ? intval( $data->post_id ) : false;
 		$meta_title       = isset( $data->post_id ) ? sanitize_text_field( wp_unslash( Surfer()->get_surfer()->get_post_meta_title( $data->post_id ) ) ) : false;
 		$meta_description = isset( $data->post_id ) ? sanitize_text_field( wp_unslash( Surfer()->get_surfer()->get_post_meta_description( $data->post_id ) ) ) : false;
@@ -205,10 +208,16 @@ class Content_Exporter {
 
 		// The draft from the request can be the one already connected with this post, or
 		// a draft to connect with a post that has none - never a draft of another post.
+		// Connecting picks any draft of the Surfer organization, so it needs the Content Sync capability.
 		$draft_id           = isset( $data->draft_id ) ? intval( $data->draft_id ) : 0;
 		$connected_draft_id = $this->get_connected_draft_id( $post_id );
 
 		if ( $draft_id < 1 || ( $connected_draft_id > 0 && $connected_draft_id !== $draft_id ) ) {
+			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
+			wp_die();
+		}
+
+		if ( 0 === $connected_draft_id && ! surfer_current_user_can_use_content_sync() ) {
 			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
 			wp_die();
 		}
@@ -323,6 +332,63 @@ class Content_Exporter {
 	}
 
 	/**
+	 * Replaces caption shortcodes of the Classic Editor with the image and a paragraph with the caption.
+	 *
+	 * Surfer does not know shortcodes - `[caption]<img /> Caption[/caption]` would reach it as text.
+	 * The image and the caption are read the same way as in `img_caption_shortcode()`.
+	 * A paragraph that holds only the shortcode is replaced as a whole, so paragraphs are not nested.
+	 *
+	 * @param mixed $content - content to parse.
+	 * @return mixed
+	 */
+	private function replace_caption_shortcodes( $content ) {
+
+		if ( ! is_string( $content ) || false === strpos( $content, '[' ) ) {
+			return $content;
+		}
+
+		// The optional paragraph around the shortcode is not a capturing group - get_shortcode_regex()
+		// refers to its own groups by number (1-6), e.g. the closing tag is `[/\2]`.
+		$pattern = '#(?:<p(?:\s[^>]*)?>\s*)?' . get_shortcode_regex( array( 'caption', 'wp_caption' ) ) . '(?:\s*</p>)?#s';
+
+		return preg_replace_callback(
+			$pattern,
+			function ( $matches ) {
+				$paragraph_open  = preg_match( '#^<p(?:\s[^>]*)?>\s*#', $matches[0], $open ) ? $open[0] : '';
+				$paragraph_close = preg_match( '#\s*</p>$#', $matches[0], $close ) ? $close[0] : '';
+
+				// Escaped shortcode, [[caption]], is not a caption.
+				if ( '[' === ( $matches[1] ?? '' ) && ']' === ( $matches[6] ?? '' ) ) {
+					return $matches[0];
+				}
+
+				$attributes = shortcode_parse_atts( $matches[3] ?? '' );
+				$image      = $matches[5] ?? '';
+				$caption    = '';
+
+				if ( is_array( $attributes ) && isset( $attributes['caption'] ) ) {
+					$caption = $attributes['caption'];
+				} elseif ( preg_match( '#((?:<a [^>]+>\s*)?<img [^>]+>(?:\s*</a>)?)(.*)#is', $image, $parts ) ) {
+					$image   = $parts[1];
+					$caption = $parts[2];
+				}
+
+				$image   = trim( $image );
+				$caption = trim( $caption );
+
+				$caption_paragraph = '' !== $caption ? PHP_EOL . '<p>' . $caption . '</p>' : '';
+
+				if ( '' !== $paragraph_open && '' !== $paragraph_close ) {
+					return '<p>' . $image . '</p>' . $caption_paragraph;
+				}
+
+				return $paragraph_open . $image . $caption_paragraph . $paragraph_close;
+			},
+			$content
+		);
+	}
+
+	/**
 	 * Parse content to match Surfer formatting, and keep whole HTML.
 	 *
 	 * @param string $content - content to parse.
@@ -331,6 +397,7 @@ class Content_Exporter {
 	private function parse_content_for_surfer( $content ) {
 
 		$content = wp_unslash( $content );
+		$content = $this->replace_caption_shortcodes( $content );
 		$content = do_shortcode( $content );
 
 		$doc = new DOMDocument();
@@ -355,6 +422,10 @@ class Content_Exporter {
 	 * @return void
 	 */
 	private function parse_dom_node( $parent_node, &$content ) {
+		// Text and inline tags outside of a block (e.g. content of the Text tab, without <p>) are
+		// collected here and saved as paragraphs - otherwise they would be lost.
+		$inline_run = '';
+
 		// @codingStandardsIgnoreLine
 		foreach ( $parent_node->childNodes as $node ) {
 
@@ -364,11 +435,31 @@ class Content_Exporter {
 				break;
 			}
 
+			// HTML comments, e.g. Gutenberg block delimiters, are skipped.
+			// @codingStandardsIgnoreLine
+			if ( XML_COMMENT_NODE === $node->nodeType ) {
+				continue;
+			}
+
 			$node_content = $this->get_inner_html( $node );
+
+			if ( $this->is_inline_node( $node ) && false === strpos( $node_content, '<img' ) ) {
+				// @codingStandardsIgnoreLine
+				$inline_run .= $node->ownerDocument->saveXML( $node );
+				continue;
+			}
+
+			$this->flush_inline_run( $inline_run, $content );
 
 			// We need to get IMGs from <p> tag, to allow Surfer to handle this.
 			if ( strlen( $node_content ) > 0 && false !== strpos( $node_content, '<img' ) ) {
 				$content .= $node_content;
+				// @codingStandardsIgnoreLine
+			} elseif ( in_array( $node->nodeName, array( 'ul', 'ol', 'table', 'blockquote' ), true ) ) {
+				// Sent whole, the same way as in the first export - taken apart, a list lost its
+				// <ul>/<ol>, a quote its <blockquote> and a table all of its text.
+				// @codingStandardsIgnoreLine
+				$content .= $node->ownerDocument->saveXML( $node ) . PHP_EOL;
 				// @codingStandardsIgnoreLine
 			} elseif ( 'li' === $node->nodeName ) {
 				$content .= '<li>' . $node_content . '</li>' . PHP_EOL;
@@ -395,6 +486,45 @@ class Content_Exporter {
 				$this->parse_dom_node( $node, $content );
 			}
 		}
+
+		$this->flush_inline_run( $inline_run, $content );
+	}
+
+	/**
+	 * Checks if the node is text or an inline tag, which has to be inside a paragraph.
+	 *
+	 * @param \DOMNode $node - node to check.
+	 * @return bool
+	 */
+	private function is_inline_node( $node ) {
+
+		// @codingStandardsIgnoreLine
+		if ( XML_TEXT_NODE === $node->nodeType || XML_CDATA_SECTION_NODE === $node->nodeType ) {
+			return true;
+		}
+
+		$inline_tags = array( 'a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'time', 'u', 'var' );
+
+		// @codingStandardsIgnoreLine
+		return XML_ELEMENT_NODE === $node->nodeType && in_array( $node->nodeName, $inline_tags, true );
+	}
+
+	/**
+	 * Saves collected text and inline tags as paragraphs and clears the collection.
+	 *
+	 * A run of only whitespace (new lines between blocks) is skipped.
+	 *
+	 * @param string $inline_run - collected HTML, cleared after saving.
+	 * @param string $content    - reference to content variable.
+	 * @return void
+	 */
+	private function flush_inline_run( &$inline_run, &$content ) {
+
+		if ( '' !== trim( $inline_run ) ) {
+			$content .= trim( wpautop( $inline_run ) ) . PHP_EOL;
+		}
+
+		$inline_run = '';
 	}
 
 	/**
@@ -611,6 +741,11 @@ class Content_Exporter {
 			$drafts   = $this->search_for_drafts( $post_id );
 			$keyword  = get_post_meta( $post_id, 'surfer_keywords', true );
 
+			if ( is_wp_error( $drafts ) ) {
+				$response .= $drafts->get_error_message() . PHP_EOL;
+				break;
+			}
+
 			if ( is_array( $keyword ) ) {
 				$keyword = $keyword[0];
 			}
@@ -633,6 +768,7 @@ class Content_Exporter {
 	 * Searches for drafts in Surfer.
 	 *
 	 * @param int $post_id - ID of the post.
+	 * @return array|\WP_Error Drafts keyed by ID, or an error when Surfer needs a workspace.
 	 */
 	private function search_for_drafts( $post_id ) {
 
@@ -651,6 +787,10 @@ class Content_Exporter {
 			'code'     => $code,
 			'response' => $drafts_response,
 		) = Surfer()->get_surfer()->make_surfer_request( '/get_user_drafts', $params );
+
+		if ( ! empty( $drafts_response['workspace_required'] ) ) {
+			return new \WP_Error( 'surfer_workspace_required', $drafts_response['message'] );
+		}
 
 		$drafts = array();
 		if ( 200 === $code || 201 === $code ) {

@@ -10,6 +10,36 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
+ * Nonce action for AJAX requests sent from post editors (Content Sync, Writing Guidelines, tracking).
+ *
+ * Surfer settings and the Performance Report get the `surfer-ajax-nonce`, which also opens
+ * administrator actions (disconnect, connection URL, GSC). Post editors - where the writing
+ * guidelines script from Surfer runs - get this nonce instead, which opens editor actions only.
+ */
+if ( ! defined( 'SURFER_EDITOR_NONCE_ACTION' ) ) {
+	define( 'SURFER_EDITOR_NONCE_ACTION', 'surfer-editor-nonce' );
+}
+
+/**
+ * Capability to work with Content Editors of the whole Surfer organization: list its drafts,
+ * workspaces and credits, create a Content Editor (uses credits) and connect a post with
+ * an existing one. Syncing a post that is already connected needs only `edit_post`.
+ *
+ * Granted by `surfer_grant_content_sync_capability()`.
+ */
+if ( ! defined( 'SURFER_CONTENT_SYNC_CAPABILITY' ) ) {
+	define( 'SURFER_CONTENT_SYNC_CAPABILITY', 'surfer_use_content_sync' );
+}
+
+/**
+ * Value of the `workspace-id` header sent to Surfer API when there is no workspace.
+ * cURL drops headers with an empty value, so the header needs a value to be sent at all.
+ */
+if ( ! defined( 'SURFER_NO_WORKSPACE_ID' ) ) {
+	define( 'SURFER_NO_WORKSPACE_ID', 'none' );
+}
+
+/**
  * Returns default TTL for DB query cache.
  *
  * @return int
@@ -169,10 +199,10 @@ function surfer_validate_ajax_request( $nonce_name = '_surfer_nonce', $action = 
  * Capability is always checked - a nonce alone never opens the action.
  * `true` and `false` both mean `manage_options` (`false` used to skip the check).
  *
- * @param string      $nonce_value Nonce.
- * @param string      $action Action name.
- * @param bool|string $capability Capability to check, `true`/`false` means `manage_options`.
- * @param int|null    $object_id ID of the object to check the capability for (e.g. post ID for `edit_post`).
+ * @param string          $nonce_value Nonce.
+ * @param string|string[] $action Nonce action, or a list of accepted nonce actions.
+ * @param bool|string     $capability Capability to check, `true`/`false` means `manage_options`.
+ * @param int|null        $object_id ID of the object to check the capability for (e.g. post ID for `edit_post`).
  * @return bool
  */
 function surfer_validate_custom_request( $nonce_value, $action = 'surfer-ajax-nonce', $capability = true, $object_id = null ): bool {
@@ -187,11 +217,68 @@ function surfer_validate_custom_request( $nonce_value, $action = 'surfer-ajax-no
 		return false;
 	}
 
-	if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $nonce_value ) ), $action ) ) {
-		return false;
+	$nonce_value = sanitize_text_field( wp_unslash( $nonce_value ) );
+
+	foreach ( (array) $action as $nonce_action ) {
+		if ( wp_verify_nonce( $nonce_value, $nonce_action ) ) {
+			return true;
+		}
 	}
 
-	return true;
+	return false;
+}
+
+/**
+ * Returns nonce actions accepted by editor actions (Content Sync, tracking).
+ *
+ * Post editors send `SURFER_EDITOR_NONCE_ACTION`. Surfer admin pages (Performance Report) show
+ * Content Sync too and send the administrator nonce - it is never given to post editors,
+ * so accepting it here does not let a post editor reach administrator actions.
+ *
+ * @return string[]
+ */
+function surfer_editor_nonce_actions(): array {
+	return array( SURFER_EDITOR_NONCE_ACTION, 'surfer-ajax-nonce' );
+}
+
+/**
+ * Grants `SURFER_CONTENT_SYNC_CAPABILITY` to users with `edit_others_posts` (Editor, Administrator).
+ *
+ * The capability is read from the user's roles first - a role that has it set (granted or denied,
+ * e.g. by a role editor plugin) keeps that value. Otherwise it follows the base capability
+ * from the `surfer_content_sync_base_capability` filter.
+ *
+ * Hooked to `user_has_cap`.
+ *
+ * @param bool[]   $allcaps - capabilities of the user.
+ * @param string[] $caps - primitive capabilities that are checked.
+ * @return bool[]
+ */
+function surfer_grant_content_sync_capability( $allcaps, $caps ) {
+
+	if ( ! in_array( SURFER_CONTENT_SYNC_CAPABILITY, (array) $caps, true ) || isset( $allcaps[ SURFER_CONTENT_SYNC_CAPABILITY ] ) ) {
+		return $allcaps;
+	}
+
+	/**
+	 * Filters capability that gives the user `surfer_use_content_sync`.
+	 *
+	 * @param string $capability - capability, `edit_others_posts` by default.
+	 */
+	$base_capability = apply_filters( 'surfer_content_sync_base_capability', 'edit_others_posts' );
+
+	$allcaps[ SURFER_CONTENT_SYNC_CAPABILITY ] = is_string( $base_capability ) && ! empty( $allcaps[ $base_capability ] );
+
+	return $allcaps;
+}
+
+/**
+ * Checks if the current user can work with Content Editors of the whole Surfer organization.
+ *
+ * @return bool
+ */
+function surfer_current_user_can_use_content_sync(): bool {
+	return current_user_can( SURFER_CONTENT_SYNC_CAPABILITY );
 }
 
 /**

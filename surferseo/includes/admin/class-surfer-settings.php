@@ -195,6 +195,7 @@ class Surfer_Settings {
 			'default_category'                    => false,
 			'default_tags'                        => false,
 			'disable_elementor'                   => false,
+			'disable_writing_guidelines'          => false,
 			'surfer_gsc_meta_script'              => false,
 			'surfer_gsc_data_collection_interval' => 7,
 			'image_processing_mode'               => 'auto',

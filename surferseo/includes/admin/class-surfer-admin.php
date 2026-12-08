@@ -98,7 +98,7 @@ class Surfer_Admin {
 	 */
 	public function performance_report_page() {
 
-		Surfer()->get_surfer()->enqueue_surfer_react_apps();
+		Surfer()->get_surfer()->enqueue_surfer_react_apps( false );
 
 		require_once Surferseo::get_instance()->get_basedir() . '/templates/admin/performance-report.php';
 	}

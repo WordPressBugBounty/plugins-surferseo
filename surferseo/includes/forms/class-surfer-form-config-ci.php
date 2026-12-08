@@ -188,6 +188,14 @@ class Surfer_Form_Config_Ci extends Surfer_Form {
 		$field->set_row_classes( 'surfer-connected' );
 		$this->add_field( $field );
 
+		$field = new Surfer_Form_Element_Checkbox( 'disable_writing_guidelines' );
+		$field->set_label( '' );
+		$field->add_option( 1, __( 'Do not load the Surfer writing guidelines script in post editors', 'surferseo' ) );
+		$field->set_hint( __( 'The script is served by Surfer and runs in the editor with the permissions of the logged in user. When it is not loaded, Writing Guidelines are not shown and connected posts link to Surfer instead.', 'surferseo' ) );
+		$field->set_renderer( array( $this, 'render_switch' ) );
+		$field->set_row_classes( 'surfer-connected' );
+		$this->add_field( $field );
+
 		$field = new Surfer_Form_Element_Select( 'image_processing_mode' );
 		$field->set_label( __( 'Image Processing Mode', 'surferseo' ) );
 		$field->set_hint( __( 'Choose how to handle images during import. In both modes images are saved in the Media Library - asynchronous mode downloads them in the background to prevent timeouts, so they appear with a delay.', 'surferseo' ) );
@@ -404,18 +412,15 @@ class Surfer_Form_Config_Ci extends Surfer_Form {
 							<?php esc_html_e( 'Connected', 'surferseo' ); ?>
 						</p>
 
-						<p class="surfer-connection-box__connection-details">
-							<span id="surfer-organization-name">
-								<?php if ( isset( $connection_details['organization_name'] ) ) : ?>
-									<?php echo esc_html( $connection_details['organization_name'] ); ?>
-								<?php endif; ?>
-							</span>
-							<?php esc_html_e( 'via', 'surferseo' ); ?>
-							<span id="surfer-via-email">
-								<?php if ( isset( $connection_details['via_email'] ) ) : ?>
-									<?php echo esc_html( $connection_details['via_email'] ); ?>
-								<?php endif; ?>
-							</span>
+						<?php
+						// Surfer may not send these details, so empty parts are hidden (surfer-connector.js does the same).
+						$organization_name = is_array( $connection_details ) && ! empty( $connection_details['organization_name'] ) ? $connection_details['organization_name'] : '';
+						$via_email         = is_array( $connection_details ) && ! empty( $connection_details['via_email'] ) ? $connection_details['via_email'] : '';
+						?>
+						<p class="surfer-connection-box__connection-details" <?php echo ( '' === $organization_name && '' === $via_email ) ? 'style="display: none"' : ''; ?>>
+							<span id="surfer-organization-name"><?php echo esc_html( $organization_name ); ?></span>
+							<span id="surfer-via-label" <?php echo ( '' === $organization_name || '' === $via_email ) ? 'style="display: none"' : ''; ?>><?php esc_html_e( 'via', 'surferseo' ); ?></span>
+							<span id="surfer-via-email"><?php echo esc_html( $via_email ); ?></span>
 						</p>
 
 						<p class="surfer-connection-box__actions">

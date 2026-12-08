@@ -94,6 +94,22 @@ trait Surfer_GSC_Common {
 	}
 
 	/**
+	 * Returns nonced URL that turns on the weekly performance report.
+	 * Unescaped (not wp_nonce_url) because React uses it as is; escape on output.
+	 *
+	 * @return string
+	 */
+	public function get_enable_email_performance_report_url() {
+		return add_query_arg(
+			array(
+				'surfer_enable_email_notification' => 1,
+				'_wpnonce'                         => wp_create_nonce( 'surfer_dismiss_notification' ),
+			),
+			admin_url( 'admin.php?page=surfer' )
+		);
+	}
+
+	/**
 	 * Display data period value.
 	 *
 	 * @param string $date - date.

@@ -60,6 +60,18 @@ class Surfer_Tracking {
 	}
 
 	/**
+	 * Checks if the site has Surfer API key.
+	 *
+	 * Surfer API answers telemetry without the key with 401, which is normal
+	 * before the site is connected, so such requests are not sent at all.
+	 *
+	 * @return boolean
+	 */
+	private function has_api_key() {
+		return '' !== (string) get_option( 'wpsurfer_api_access_key', '' );
+	}
+
+	/**
 	 * Displays notification asking for tracking permission.
 	 *
 	 * @return void
@@ -166,7 +178,8 @@ class Surfer_Tracking {
 			return;
 		}
 
-		Surfer()->get_surfer_settings()->save_option( 'content-importer', 'surfer_tracking_enabled', true );
+		// Same value the settings form stores, so the switch shows as on.
+		Surfer()->get_surfer_settings()->save_option( 'content-importer', 'surfer_tracking_enabled', '1' );
 		wp_safe_redirect( admin_url( 'admin.php?page=surfer#header_tracking' ) );
 		exit;
 	}
@@ -182,17 +195,17 @@ class Surfer_Tracking {
 			return false;
 		}
 
+		if ( ! $this->has_api_key() ) {
+			return false;
+		}
+
 		$tracking_data = $this->get_general_tracking_data();
 
 		$api_url = Surfer()->get_surfer()->get_api_url() . '/track_environment';
-		$token   = get_option( 'wpsurfer_api_access_key', false );
 
 		$args = array(
 			'method'  => 'POST',
-			'headers' => array(
-				'Content-Type' => 'application/json',
-				'api-key'      => $token,
-			),
+			'headers' => Surfer()->get_surfer()->get_surfer_api_headers(),
 			'body'    => wp_json_encode( $tracking_data ),
 		);
 
@@ -228,7 +241,6 @@ class Surfer_Tracking {
 			'theme_version'             => $theme_data->version,
 			'user_count'                => function_exists( 'get_user_count' ) ? get_user_count() : null,
 			'locale'                    => get_locale(),
-			'email'                     => get_bloginfo( 'admin_email' ),
 			// Surfer specific data.
 			'surfer_version'            => SURFER_VERSION,
 			'surfer_gsc_is_hidden'      => Surfer()->get_surfer()->get_gsc()->check_if_admin_hide_gsc_column(),
@@ -275,6 +287,10 @@ class Surfer_Tracking {
 			return 'Tracking Disabled';
 		}
 
+		if ( ! $this->has_api_key() ) {
+			return 'Surfer Not Connected';
+		}
+
 		$tracking_data = array(
 			'event_type' => $event_type,
 			'event_name' => $event_name,
@@ -282,14 +298,10 @@ class Surfer_Tracking {
 		);
 
 		$api_url = Surfer()->get_surfer()->get_api_url() . '/track_event';
-		$token   = get_option( 'wpsurfer_api_access_key', false );
 
 		$args = array(
 			'method'  => 'POST',
-			'headers' => array(
-				'Content-Type' => 'application/json',
-				'api-key'      => $token,
-			),
+			'headers' => Surfer()->get_surfer()->get_surfer_api_headers(),
 			'body'    => wp_json_encode( $tracking_data ),
 		);
 
@@ -306,7 +318,8 @@ class Surfer_Tracking {
 		$json = file_get_contents( 'php://input' );
 		$data = json_decode( $json );
 
-		if ( ! surfer_validate_custom_request( $data->_surfer_nonce ) ) {
+		// Events come from post editors too, with `manage_options` still required.
+		if ( ! surfer_validate_custom_request( $data->_surfer_nonce, surfer_editor_nonce_actions() ) ) {
 			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
 			wp_die();
 		}
@@ -327,18 +340,20 @@ class Surfer_Tracking {
 	 */
 	public function track_custom_event() {
 
-		$json = file_get_contents( 'php://input' );
-		$data = json_decode( $json );
+		$data  = surfer_get_json_request_body();
+		$nonce = isset( $data->_surfer_nonce ) ? $data->_surfer_nonce : '';
 
-		if ( ! surfer_validate_custom_request( $data->_surfer_nonce ) ) {
+		// Events come from post editors too, with `manage_options` still required.
+		if ( ! surfer_validate_custom_request( $nonce, surfer_editor_nonce_actions() ) ) {
 			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
 			wp_die();
 		}
 
-		$event_name = $data->event_name;
-		$event_data = $data->event_data;
+		$event_name = isset( $data->event_name ) ? $data->event_name : '';
+		$event_data = isset( $data->event_data ) ? $data->event_data : '';
+		$force_push = isset( $data->force_push ) ? $data->force_push : false;
 
-		$result = $this->track_wp_event( $event_name, $event_data, $data->force_push );
+		$result = $this->track_wp_event( $event_name, $event_data, $force_push );
 
 		echo wp_json_encode( $result );
 		wp_die();

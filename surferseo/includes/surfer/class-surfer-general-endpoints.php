@@ -76,7 +76,7 @@ class Surfer_General_Endpoints {
 		$data  = surfer_get_json_request_body();
 		$nonce = isset( $data->_surfer_nonce ) ? $data->_surfer_nonce : '';
 
-		if ( ! surfer_validate_custom_request( $nonce, 'surfer-ajax-nonce', 'edit_posts' ) ) {
+		if ( ! surfer_validate_custom_request( $nonce, surfer_editor_nonce_actions(), SURFER_CONTENT_SYNC_CAPABILITY ) ) {
 			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
 			wp_die();
 		}
@@ -216,7 +216,7 @@ class Surfer_General_Endpoints {
 		$data  = surfer_get_json_request_body();
 		$nonce = isset( $data->_surfer_nonce ) ? $data->_surfer_nonce : '';
 
-		if ( ! surfer_validate_custom_request( $nonce, 'surfer-ajax-nonce', 'edit_posts' ) ) {
+		if ( ! surfer_validate_custom_request( $nonce, surfer_editor_nonce_actions(), SURFER_CONTENT_SYNC_CAPABILITY ) ) {
 			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
 			wp_die();
 		}
@@ -237,7 +237,7 @@ class Surfer_General_Endpoints {
 		$data  = surfer_get_json_request_body();
 		$nonce = isset( $data->_surfer_nonce ) ? $data->_surfer_nonce : '';
 
-		if ( ! surfer_validate_custom_request( $nonce, 'surfer-ajax-nonce', 'edit_posts' ) ) {
+		if ( ! surfer_validate_custom_request( $nonce, surfer_editor_nonce_actions(), SURFER_CONTENT_SYNC_CAPABILITY ) ) {
 			echo wp_json_encode( array( 'message' => 'Security check failed.' ) );
 			wp_die();
 		}

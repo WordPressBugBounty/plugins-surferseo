@@ -4,7 +4,7 @@ Tags: seo, keywords, content writing, content, keyword research
 Requires at least: 6.0
 Requires PHP: 7.4
 Tested up to: 7.1
-Stable tag: 1.8.1.759
+Stable tag: 1.8.2.776
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -87,6 +87,14 @@ It is not a bug, it is a feature. ;)
 4. Select prewritten, drafted, pending, future, and published content  and export it to WordPress with just a few clicks.
 
 == Changelog ==
+
+= 1.8.2 =
+* SECURITY: Usage data shared after choosing "Help us improve" no longer includes the site administrator's e-mail address
+* SECURITY: Uninstalling the plugin removes the site's Surfer connection key and disconnects the site from Surfer
+* SECURITY: The Surfer panel in the editor no longer disconnects a post from its Content Editor on its own - you are asked to confirm first
+* FIX: The "New site performance data is ready" notice shows again after weekly Google Search Console data is gathered
+* FIX: Buttons that turn on the weekly performance report (in the notice and on the Performance Report page) work again
+* FIX: Turning on usage data or the weekly report from a notice shows the switch as on in the settings
 
 = 1.8.1 =
 * SECURITY: Surfer tools and data in the editor load only for users who can edit the given post
@@ -286,6 +294,9 @@ It is not a bug, it is a feature. ;)
 * FEATURE: Export content from Surfer Content Editor to WordPress.
 
 == Upgrade Notice ==
+
+= 1.8.2 =
+Privacy and security fixes, and the weekly performance report notice and buttons work again.
 
 = 1.8.1 =
 Security update with stricter permissions and import limits. After updating, reconnect your site to Surfer.
